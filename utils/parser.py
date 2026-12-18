@@ -67,7 +67,7 @@ def parse_txt(content: bytes | str) -> List[TxtRow]:
     """
     if isinstance(content, bytes):
         text = None
-        for enc in ("utf-8", "latin-1", "windows-1252", "cp850"):
+        for enc in ("utf-8-sig", "latin-1", "windows-1252", "cp850"):
             try:
                 text = content.decode(enc)
                 break
@@ -79,14 +79,15 @@ def parse_txt(content: bytes | str) -> List[TxtRow]:
         text = content
 
     rows: List[TxtRow] = []
-    for raw in text.splitlines():
+    first_numeric: dict[str, int] = {}
+    for line_no, raw in enumerate(text.splitlines(), start=1):
         line = raw.rstrip("\r\n")
         if not line.strip():
             continue
         parts = line.split(";")
         if len(parts) < 3:
             continue
-        matricula = parts[0].strip()
+        matricula = normalizar_matricula(parts[0])
         nome = parts[1].strip()
         valor_str = parts[2].strip()
         obs = ";".join(p for p in parts[3:]).strip() if len(parts) > 3 else ""
@@ -94,9 +95,17 @@ def parse_txt(content: bytes | str) -> List[TxtRow]:
         if not matricula or not nome:
             continue
 
+        if re.fullmatch(r"[0-9]+", matricula):
+            if matricula in first_numeric:
+                raise ValueError(
+                    f"Matrícula {matricula} repetida nas linhas {first_numeric[matricula]} e {line_no}. "
+                    "Zeros à esquerda não diferenciam matrículas. Confira o TXT para evitar depósito em duplicidade."
+                )
+            first_numeric[matricula] = line_no
+
         rows.append(
             TxtRow(
-                matricula=_clean_matricula(matricula),
+                matricula=matricula,
                 nome=nome,
                 valor=_to_float_br(valor_str),
                 obs=obs,
@@ -184,7 +193,7 @@ class FramesetXlsError(ValueError):
 _PDF_LINE_FULL = re.compile(
     r"^\s*(?P<cartao>\d{14,20})\s+"               # cartão (14-20 dígitos)
     r"(?P<nome>.+?)\s+"                            # nome (greedy reverso)
-    r"(?P<matricula>\d{1,7})\s+"                   # matrícula
+    r"(?P<matricula>0*[0-9]{1,7})\s+"                   # matrícula
     r"(?P<tipo>VT|VR|VA|VTP)\s+"                   # tipo de utilização
     r"\S+\s+"                                      # "Funcionário" (ou similar)
     r"(?P<status>Ativo|Bloqueado|Cancelado|Inativo|Suspenso)\s+"
@@ -411,31 +420,15 @@ def _find_col_index(row: list, keys: Tuple[str, ...]) -> Optional[int]:
 # Limpeza de matrícula e saldo
 # ---------------------------------------------------------------------------
 
-def _clean_matricula(s) -> str:
-    if s is None:
+def normalizar_matricula(valor) -> str:
+    """Chave de matrícula compartilhada: 91, 091 e 00091 são a mesma chave."""
+    if valor is None or pd.isna(valor):
         return ""
-    # pandas pode entregar float (matricula 119 vira 119.0); cobre todos os casos
-    if isinstance(s, float):
-        if pd.isna(s):
-            return ""
-        # ints disfarçados de float
-        if float(s).is_integer():
-            return str(int(s))
-        return str(s)
-    if isinstance(s, int):
-        return str(s)
-    txt = str(s)
-    # remove invisíveis e nbsp
-    txt = txt.replace("\xa0", "").replace("\u200b", "").strip()
-    if not txt or txt.lower() in ("nan", "none"):
+    txt = str(valor).translate(dict.fromkeys(map(ord, "\ufeff\u200b\xa0"))).strip()
+    if not txt or txt.casefold() in ("nan", "none", "<na>"):
         return ""
-    # planilhas frequentemente vêm como "119.0" (float convertido p/ str)
-    if re.match(r"^\d+\.0+$", txt):
-        txt = txt.split(".")[0]
-    # remove zeros à esquerda (só se for numérico)
-    if txt.isdigit():
-        txt = str(int(txt))
-    return txt
+    match = re.fullmatch(r"([0-9]+)(?:\.0+)?", txt)
+    return (match.group(1).lstrip("0") or "0") if match else txt
 
 
 _MONEY_CLEAN_RE = re.compile(r"[^\d,.\-]")
@@ -558,7 +551,7 @@ def parse_saldo(content: bytes, filename: str) -> SaldoTable:
     # extrai os dados após o header
     data = df.iloc[header_idx + 1 :].copy().reset_index(drop=True)
 
-    mat_series = data.iloc[:, cols["mat"]].map(_clean_matricula)
+    mat_series = data.iloc[:, cols["mat"]].map(normalizar_matricula)
     sal_series = data.iloc[:, cols["sal"]].map(_parse_money)
     if cols.get("nom") is not None:
         nom_series = data.iloc[:, cols["nom"]].map(_clean_name)
@@ -778,7 +771,7 @@ def parse_applider(content: bytes, filename: str) -> AppLiderTable:
     data = df.iloc[header_idx + 1:].copy().reset_index(drop=True)
     total_lines = len(data)
 
-    matricula = data.iloc[:, cols["mat"]].map(_clean_matricula)
+    matricula = data.iloc[:, cols["mat"]].map(normalizar_matricula)
     nome = data.iloc[:, cols["nom"]].map(_normalize_applider_cell)
     escala_raw = data.iloc[:, cols["esc"]].map(_normalize_applider_cell)
     escala = escala_raw.map(normalizar_escala)
