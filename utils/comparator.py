@@ -57,7 +57,7 @@ from .escala import (
     feriados_no_periodo,
     primeiro_e_ultimo_dia_do_mes as _primeiro_ultimo_dia_do_mes,
 )
-from .parser import TxtRow, _format_brl
+from .parser import TxtRow, _format_brl, normalizar_matricula
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +127,7 @@ def _build_applider_index(applider_df: pd.DataFrame):
     """Constrói índices reutilizáveis do AppLider (nome normalizado -> registros).
     Retorna: (set matriculas, dict nome->linhas, lista flat pra fuzzy).
     """
-    applider_mats = set(applider_df["matricula"].astype(str))
+    applider_mats = set(applider_df["matricula"].map(normalizar_matricula)) - {""}
     by_nome: Dict[str, List[Tuple[str, str, str]]] = {}
     flat_names: List[str] = []
     flat_meta: List[Tuple[str, str, str]] = []  # (matricula, nome, escala)
@@ -135,7 +135,7 @@ def _build_applider_index(applider_df: pd.DataFrame):
         nm_norm = normalize_name(r.get("nome", ""))
         if not nm_norm:
             continue
-        tup = (str(r["matricula"]), str(r.get("nome", "")), str(r.get("escala", "")))
+        tup = (normalizar_matricula(r["matricula"]), str(r.get("nome", "")), str(r.get("escala", "")))
         by_nome.setdefault(nm_norm, []).append(tup)
         flat_names.append(nm_norm)
         flat_meta.append(tup)
@@ -164,7 +164,8 @@ def find_matricula_conflicts(
     seen: set[str] = set()
 
     for i, row in enumerate(txt_rows):
-        if row.matricula in applider_mats:
+        mat_txt = normalizar_matricula(row.matricula)
+        if mat_txt in applider_mats:
             continue
         nm_txt = normalize_name(row.nome)
         if not nm_txt:
@@ -173,7 +174,7 @@ def find_matricula_conflicts(
         # match exato por nome normalizado
         if nm_txt in by_nome:
             for mat, nome_orig, escala in by_nome[nm_txt]:
-                if mat != row.matricula:
+                if mat != mat_txt:
                     key = f"{i}::{mat}"
                     if key in seen:
                         continue
@@ -198,7 +199,7 @@ def find_matricula_conflicts(
             if best is not None:
                 _, sim, idx = best
                 mat, nome_orig, escala = flat_meta[idx]
-                if mat != row.matricula:
+                if mat != mat_txt:
                     key = f"{i}::{mat}"
                     if key not in seen:
                         seen.add(key)
@@ -217,7 +218,7 @@ def find_matricula_conflicts(
                 sim = name_similarity(nm_txt, nm_ap)
                 if sim >= min_similarity and (best is None or sim > best[0]):
                     mat, nome_orig, escala = flat_meta[j]
-                    if mat != row.matricula:
+                    if mat != mat_txt:
                         best = (sim, mat, nome_orig, escala)
             if best:
                 sim, mat, nome_orig, escala = best
@@ -273,7 +274,7 @@ def find_sem_escala(
 
     casos: List[SemEscalaCase] = []
     for i, row in enumerate(txt_rows):
-        mat_ap = applider_overrides.get(i, row.matricula)
+        mat_ap = normalizar_matricula(applider_overrides.get(i, row.matricula))
         if mat_ap in applider_mats:
             continue
         nm_txt = normalize_name(row.nome)
@@ -476,7 +477,7 @@ def compare(
 
     # índice do saldo GVBUS: matricula (TXT/PDF) → (saldo, nome)
     sheet_map: Dict[str, Tuple[float, str]] = {
-        str(r["matricula"]): (float(r["saldo"]), str(r.get("nome", "")))
+        normalizar_matricula(r["matricula"]): (float(r["saldo"]), str(r.get("nome", "")))
         for _, r in saldo_df.iterrows()
     } if saldo_df is not None and not saldo_df.empty else {}
 
@@ -484,7 +485,7 @@ def compare(
     applider_map: Dict[str, dict] = {}
     if applider_df is not None and not applider_df.empty:
         for _, r in applider_df.iterrows():
-            applider_map[str(r["matricula"])] = {
+            applider_map[normalizar_matricula(r["matricula"])] = {
                 "nome": str(r.get("nome", "")),
                 "escala": str(r.get("escala", "DESCONHECIDA")),
                 "empresa": str(r.get("empresa", "")),
@@ -530,10 +531,10 @@ def compare(
 
     for i, row in enumerate(txt_rows):
         # matrícula do TXT/PDF NUNCA muda
-        mat_final = row.matricula
+        mat_final = normalizar_matricula(row.matricula)
         # matrícula-espelho no AppLider (definida pelo mapping da UI)
-        mat_ap = applider_overrides.get(i, row.matricula)
-        foi_corrigida = mat_ap != row.matricula
+        mat_ap = normalizar_matricula(applider_overrides.get(i, row.matricula))
+        foi_corrigida = mat_ap != mat_final
         original_mat = mat_ap if foi_corrigida else ""
 
         # dados do AppLider (via matrícula-espelho)
